@@ -2598,5 +2598,13 @@
     "metro": 513371,
     "minibus": 207624,
     "cable": 3968
+  },
+  {
+    "date": "15.12.2026",
+    "weekday": "Tuesday",
+    "bus": 625095,
+    "metro": 525979,
+    "minibus": 209315,
+    "cable": 3809
   }
 ]
