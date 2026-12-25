@@ -1,242 +1,122 @@
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.chrome.options import Options
-from selenium.common.exceptions import TimeoutException
-from datetime import datetime
+"""Daily TTC ridership: yesterday's fare taps by mode, from TTC's own API.
+
+ttc.com.ge's footer ("მგზავრობის რაოდენობა") is filled from https://ttc.com.ge/api/passengers — a JSON of the previous
+day's validations by transport type, for every system on the fare card (Tbilisi, Batumi, Rustavi, Zugdidi …). Since
+~2026-12-23 TTC answers only Georgian addresses, so from GitHub Actions the request goes through Urbanyx's TTC relay
+(TTC_RELAY_URL + TTC_RELAY_KEY, GitHub secrets); without them it asks ttc.com.ge directly (works from Georgia or a VPN).
+
+The answer carries no date: the site labels it "yesterday", and TTC swaps in the new day some time in the morning
+(still the old figure at 03:05 Tbilisi, the new one by 13:15). So the day is taken from Tbilisi time:
+  14:00 or later   → yesterday
+  before 03:00     → the day before yesterday (the new figure isn't out yet)
+  03:00–14:00      → unknown: nothing is saved
+and a figure equal to the last one saved is never saved again under another date.
+
+data/ttc_passengers.json      the four Tbilisi modes the site shows (bus, metro, minibus, cable = both cable cars)
+data/ttc_passengers_all.json  every category of the answer, as given (other cities, lifts, …)
+"""
 import json
 import os
-import time
 import sys
+import urllib.request
+from datetime import datetime, timedelta, timezone
 
-URL = "https://ttc.com.ge"
 DATA_FOLDER = "data"
 DATA_FILE = os.path.join(DATA_FOLDER, "ttc_passengers.json")
+ALL_FILE = os.path.join(DATA_FOLDER, "ttc_passengers_all.json")
+TBILISI = timezone(timedelta(hours=4))   # Georgia keeps UTC+4 all year
 
-# Georgian month names to numbers (for fallback)
-GEORGIAN_MONTHS = {
-    'იანვარი': 1,
-    'თებერვალი': 2,
-    'მარტი': 3,
-    'აპრილი': 4,
-    'მაისი': 5,
-    'ივნისი': 6,
-    'ივლისი': 7,
-    'აგვისტო': 8,
-    'სექტემბერი': 9,
-    'ოქტომბერი': 10,
-    'ნოემბერი': 11,
-    'დეკემბერი': 12
+# the site's own mapping (its footer script): category in the API → the field shown
+MODES = {
+    "bus": ["თბილისის ავტობუსი"],
+    "metro": ["მეტრო"],
+    "minibus": ["თბილისი მიკროავტობუსი"],
+    "cable": ["საბაგირო", "საბაგირო მაღლივი"],
 }
 
-def parse_date(date_str):
-    """Parse date - handles both DD.MM.YYYY and Georgian formats."""
-    date_str = date_str.strip()
-    
-    # Try DD.MM.YYYY format first
-    try:
-        date_obj = datetime.strptime(date_str, "%d.%m.%Y")
-        return date_obj
-    except ValueError:
-        pass
-    
-    # Try Georgian format: "30 დეკემბერი 2025"
-    try:
-        parts = date_str.split()
-        if len(parts) == 3:
-            day = int(parts[0])
-            month_name = parts[1]
-            year = int(parts[2])
-            month = GEORGIAN_MONTHS.get(month_name)
-            if month:
-                return datetime(year, month, day)
-    except:
-        pass
-    
-    raise ValueError(f"Unable to parse date: {date_str}")
 
-def get_weekday(date_obj):
-    """Get weekday name from datetime object."""
-    return date_obj.strftime("%A")
+def fetch():
+    relay = os.getenv("TTC_RELAY_URL", "").strip().rstrip("/")
+    key = os.getenv("TTC_RELAY_KEY", "").strip()
+    if relay and key:
+        url, headers, via = f"{relay}/api/passengers", {"x-relay-key": key}, "the relay"
+    else:
+        url, headers, via = "https://ttc.com.ge/api/passengers", {}, "ttc.com.ge directly"
+    headers.update({"Accept": "application/json", "User-Agent": "Mozilla/5.0"})
+    print(f"Asking {via} for yesterday's figures")
+    req = urllib.request.Request(url, headers=headers)
+    last = None
+    for attempt in range(3):   # the relay sleeps at night; its first answer can take a few seconds
+        try:
+            with urllib.request.urlopen(req, timeout=90) as r:
+                return json.load(r)["transactionsByTransportTypes"]
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"  attempt {attempt + 1} failed: {e}")
+    raise SystemExit(f"No answer from {via}: {last}")
 
-def format_date(date_obj):
-    """Format datetime object as DD.MM.YYYY."""
-    return date_obj.strftime("%d.%m.%Y")
 
-def load_data():
-    """Load existing JSON data or return empty list."""
-    os.makedirs(DATA_FOLDER, exist_ok=True)
-    
-    if os.path.exists(DATA_FILE):
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
+def day_of_figures(now):
+    """The day the current figures are for, by Tbilisi time — or None when it can't be told."""
+    if now.hour >= 14:
+        return (now - timedelta(days=1)).date()
+    if now.hour < 3:
+        return (now - timedelta(days=2)).date()
+    return None
+
+
+def load(path):
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     return []
 
-def save_data(data):
-    """Save data to JSON file."""
-    with open(DATA_FILE, "w", encoding="utf-8") as f:
+
+def save(path, data):
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
-def date_exists(data, date_str):
-    """Check if date already exists in data."""
-    return any(entry["date"] == date_str for entry in data)
 
 def main():
-    # Load existing data
-    all_data = load_data()
+    os.makedirs(DATA_FOLDER, exist_ok=True)
+    now = datetime.now(TBILISI)
+    day = day_of_figures(now)
+    if day is None:
+        print(f"It's {now:%H:%M} in Tbilisi: TTC swaps in the new day's figure some time in the morning, so the day "
+              "of the current one can't be told. Run after 14:00 Tbilisi time. Nothing saved.")
+        return
 
-    # Setup Chrome options
-    chrome_options = Options()
-    chrome_options.add_argument("--headless=new")
-    chrome_options.add_argument("--no-sandbox")
-    chrome_options.add_argument("--disable-dev-shm-usage")
-    chrome_options.add_argument("--disable-gpu")
-    chrome_options.add_argument("--disable-blink-features=AutomationControlled")
-    chrome_options.add_argument("--window-size=1920,1080")
-    chrome_options.add_argument("user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-    
-    # Additional options to avoid detection
-    chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
-    chrome_options.add_experimental_option('useAutomationExtension', False)
+    counts = fetch()
+    entry = {"date": day.strftime("%d.%m.%Y"), "weekday": day.strftime("%A")}
+    for field, names in MODES.items():
+        values = [counts.get(n) for n in names]
+        entry[field] = sum(v for v in values if isinstance(v, int)) if any(isinstance(v, int) for v in values) else None
+    print(f"Figures for {entry['date']} ({entry['weekday']}): " +
+          ", ".join(f"{k} {entry[k]}" for k in MODES))
 
-    # Initialize the driver
-    driver = None
-    try:
-        # Check if running in GitHub Actions
-        if os.getenv('GITHUB_ACTIONS'):
-            # Use system chromium-chromedriver
-            service = Service('/usr/bin/chromedriver')
-            chrome_options.binary_location = '/usr/bin/chromium-browser'
-            driver = webdriver.Chrome(service=service, options=chrome_options)
-        else:
-            # Use webdriver-manager for local development
-            from webdriver_manager.chrome import ChromeDriverManager
-            driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=chrome_options)
-        
-        print(f"Loading URL: {URL}")
-        driver.get(URL)
-        
-        # Take a screenshot for debugging
-        if os.getenv('GITHUB_ACTIONS'):
-            driver.save_screenshot('/tmp/page_load.png')
-            print("Screenshot saved to /tmp/page_load.png")
-        
-        # Wait longer and try multiple times
-        print("Waiting for page to load...")
-        wait = WebDriverWait(driver, 40)
-        
-        try:
-            wait.until(EC.presence_of_element_located((By.CLASS_NAME, "ttc-trafic-num")))
-            print("Found traffic elements")
-        except TimeoutException:
-            print("Timeout waiting for traffic elements. Trying to continue anyway...")
-            # Save page source for debugging
-            with open('/tmp/page_source.html', 'w', encoding='utf-8') as f:
-                f.write(driver.page_source)
-            print("Page source saved to /tmp/page_source.html")
-        
-        # Give extra time for numbers to update from 0
-        time.sleep(5)
-        
-        # Try to find date in footer
-        date_str = None
-        try:
-            date_element = driver.find_element(By.CSS_SELECTOR, "h3.footer-title span.footer-title-date.mrglovani")
-            date_str = date_element.text.strip()
-            print(f"Found date element: {date_str}")
-        except:
-            # If not found, try alternative selectors
-            try:
-                date_element = driver.find_element(By.CSS_SELECTOR, ".footer-title-date")
-                date_str = date_element.text.strip()
-                print(f"Found date element (alt): {date_str}")
-            except:
-                print("Could not find date element. Using current date.")
-                date_obj = datetime.now()
-                formatted_date = format_date(date_obj)
-                weekday = get_weekday(date_obj)
-        
-        if date_str:
-            # Parse date (handles both formats)
-            try:
-                date_obj = parse_date(date_str)
-                formatted_date = format_date(date_obj)
-                weekday = get_weekday(date_obj)
-                print(f"Parsed date: {date_str} -> {formatted_date} ({weekday})")
-            except ValueError as e:
-                print(f"Error parsing date: {e}")
-                driver.quit()
-                return
-        
-        # Check for duplicates
-        if date_exists(all_data, formatted_date):
-            print(f"Data for {formatted_date} already exists. Skipping.")
-            driver.quit()
-            return
-        
-        # Extract passenger numbers
-        traffic_items = driver.find_elements(By.CLASS_NAME, "ttc-trafic-item")
-        print(f"Found {len(traffic_items)} traffic items")
-        
-        if len(traffic_items) == 0:
-            print("No traffic items found. Page may not have loaded correctly.")
-            driver.quit()
-            sys.exit(1)
-        
-        transport_data = {}
-        for item in traffic_items:
-            try:
-                # Get the transport mode from classes
-                classes = item.get_attribute("class").split()
-                mode = classes[-1] if classes else None
-                
-                # Get the number
-                num_element = item.find_element(By.CLASS_NAME, "ttc-trafic-num")
-                num_text = num_element.text.strip().replace(',', '').replace(' ', '')
-                
-                if num_text.isdigit() and int(num_text) > 0:
-                    transport_data[mode] = int(num_text)
-                else:
-                    transport_data[mode] = None
-                
-                print(f"  {mode}: {transport_data.get(mode)}")
-            except Exception as e:
-                print(f"Error extracting data from item: {e}")
-        
-        driver.quit()
-        
-        # Check if we got any valid data
-        if not any(transport_data.values()):
-            print("Warning: All values are 0 or None. Page might not have loaded properly.")
-            print("Exiting without saving.")
-            sys.exit(1)
-        
-        # Create new entry
-        new_entry = {
-            "date": formatted_date,
-            "weekday": weekday,
-            "bus": transport_data.get("bus"),
-            "metro": transport_data.get("metro"),
-            "minibus": transport_data.get("minibus"),
-            "cable": transport_data.get("cable")
-        }
-        
-        # Add to data and save
-        all_data.append(new_entry)
-        save_data(all_data)
-        
-        print(f"\nSaved: {new_entry}")
-        print(f"Total records: {len(all_data)}")
-        
-    except Exception as e:
-        print(f"Error: {e}")
-        import traceback
-        traceback.print_exc()
-        if driver:
-            driver.quit()
-        sys.exit(1)
+    if not any(entry[k] for k in MODES):
+        sys.exit("All values are 0 or missing — not saved.")
+
+    data = load(DATA_FILE)
+    if any(e.get("date") == entry["date"] for e in data):
+        print(f"{entry['date']} is already saved. Nothing to do.")
+        return
+    if data and all(data[-1].get(k) == entry[k] for k in MODES):
+        print(f"These are the same figures as {data[-1]['date']}: TTC hasn't published a new day yet. Not saved.")
+        return
+
+    data.append(entry)
+    data.sort(key=lambda e: datetime.strptime(e["date"], "%d.%m.%Y"))
+    save(DATA_FILE, data)
+
+    every = load(ALL_FILE)
+    if not any(e.get("date") == entry["date"] for e in every):
+        every.append({"date": entry["date"], "weekday": entry["weekday"], "counts": counts})
+        every.sort(key=lambda e: datetime.strptime(e["date"], "%d.%m.%Y"))
+        save(ALL_FILE, every)
+
+    print(f"Saved {entry['date']}. Total records: {len(data)}")
+
 
 if __name__ == "__main__":
     main()

@@ -2,39 +2,37 @@ name: Daily TTC Scraper
 
 on:
   schedule:
-    # Run every day at 11:00 AM UTC (12:00 PM CET in winter)
-    # Note: CET is UTC+1, CEST is UTC+2 (summer)
+    # 11:00 UTC = 15:00 Tbilisi: after TTC has published yesterday's figures (it swaps them in during the morning)
     - cron: '0 11 * * *'
   workflow_dispatch:  # Allows manual trigger from GitHub UI
+
+permissions:
+  contents: write
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    
+
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v3
-      
+      uses: actions/checkout@v4
+
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
-        python-version: '3.10'
-        
-    - name: Install dependencies
-      run: |
-        pip install selenium webdriver-manager
-        
-    - name: Install Chrome
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y chromium-browser chromium-chromedriver
-        
+        python-version: '3.12'
+
+    # TTC answers only Georgian addresses since ~2026-12-23: the request goes through Urbanyx's TTC relay
+    # (repository secrets TTC_RELAY_URL and TTC_RELAY_KEY). No browser needed: the figures come from TTC's API.
     - name: Run scraper
+      env:
+        TTC_RELAY_URL: ${{ secrets.TTC_RELAY_URL }}
+        TTC_RELAY_KEY: ${{ secrets.TTC_RELAY_KEY }}
       run: python scraper.py
-      
+
     - name: Commit and push if changed
       run: |
         git config --global user.name 'github-actions[bot]'
         git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-        git add data/ttc_passengers.json
+        git add data/ttc_passengers.json data/ttc_passengers_all.json 2>/dev/null || git add data/ttc_passengers.json
         git diff --quiet && git diff --staged --quiet || (git commit -m "Update TTC data - $(date +'%Y-%m-%d')" && git push)
