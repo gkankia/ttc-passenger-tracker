@@ -1,53 +1,63 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ka">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>საზოგადოებრივი ტრანსპორტი თბილისში</title>
-    
-    <!-- External Libraries -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
-    <link href='https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.css' rel='stylesheet' />
-    <script src='https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.js'></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>საზოგადოებრივი ტრანსპორტი თბილისში</title>
+  <meta name="description" content="თბილისის საზოგადოებრივი ტრანსპორტის ყოველდღიური გამოყენების დინამიკა">
+  <meta name="theme-color" content="#f4f5f6">
+  <link rel="canonical" href="https://tbilisi.transport.zaxis.ge/">
 
-    <!-- Primary Meta Tags -->
-    <title>საზოგადოებრივი ტრანსპორტი თბილისში</title>
-    <meta name="title" content="საზოგადოებრივი ტრანსპორტი თბილისში" />
-    <meta name="description" content="თბილისის საზოგადოებრივი ტრანსპორტის ყოველდღიური გამოყენების დინამიკა" />
-    <meta name="keywords" content="საზოგადოებრივი ტრანსპორტი, ურბანული მობილობა თბილიში, მობილობის მონაცემები, public transport Tbilisi, urban mobility Tbilisi, data" />
-    <link rel="canonical" href="https://yourdomain.com" />
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://tbilisi.transport.zaxis.ge/">
+  <meta property="og:title" content="საზოგადოებრივი ტრანსპორტი თბილისში">
+  <meta property="og:description" content="თბილისის საზოგადოებრივი ტრანსპორტის ყოველდღიური გამოყენების დინამიკა">
+  <meta property="og:image" content="https://tbilisi.transport.zaxis.ge/img/social-share-thumbnail.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="ka_GE">
+  <meta property="og:site_name" content="Z.axis">
+  <meta name="twitter:card" content="summary_large_image">
 
-    <!-- Social Share -->
-
-    <!-- Open Graph / Facebook -->
-    <meta property="og:type" content="website">
-    <meta property="og:url" content="https://tbilisi.transport.zaxis.ge/">
-    <meta property="og:title" content="საზოგადოებრივი ტრანსპორტი თბილისში">
-    <meta property="og:description" content="თბილისის საზოგადოებრივი ტრანსპორტის ყოველდღიური გამოყენების დინამიკა">
-    <meta property="og:image" content="img/social-share-thumbnail.png">
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:locale" content="ka_GE" />
-    <meta property="og:site_name" content="Z.axis" />
-
-    <!-- Favicons -->
-    <link rel="icon" type="image/svg+xml" href="img/favicon.svg">   
-
-    <!-- Custom Styles -->
-    <link rel="stylesheet" href="css/styles.css">
+  <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&display=swap">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="modulepreload" href="js/data.js">
+  <link rel="modulepreload" href="js/charts.js">
+  <link rel="modulepreload" href="js/i18n.js">
+  <link rel="preload" href="data/ttc_passengers.json" as="fetch" crossorigin>
+  <script>
+    // the saved theme, before the first paint
+    try {
+      const s = localStorage.getItem('theme');
+      document.documentElement.dataset.theme = s || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch { document.documentElement.dataset.theme = 'light'; }
+  </script>
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h2>საზოგადოებრივი ტრანსპორტი თბილისში</h2>
-        </header>
+  <!-- the lines behind the glass -->
+  <svg class="lines" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <path class="l-bus" d="M-60 250H300Q350 250 385 285L660 560Q695 595 745 595H1500"/>
+    <path class="l-metro" d="M250 -60V120Q250 170 285 205L505 425Q540 460 540 510V960"/>
+    <path class="l-minibus" d="M1500 130H1120Q1070 130 1035 165L720 480Q685 515 635 515H-60"/>
+    <path class="l-cable" d="M1180 -60V640Q1180 690 1145 725L910 960"/>
+    <circle cx="540" cy="515" r="19"/><circle cx="1180" cy="130" r="19"/><circle cx="1180" cy="595" r="19"/>
+  </svg>
 
-        <div class="dashboard" id="dashboard">
-            <div class="loading">იტვირთება...</div>
-        </div>
-    </div>
+  <a class="skip" href="#main" id="skip"></a>
+  <header class="bar">
+    <a class="logo" href="https://zaxis.ge" target="_blank" rel="noopener"><img src="img/black-logo.png" alt="Z.axis" width="72" height="36"></a>
+    <span class="brand" id="brand"></span>
+    <nav class="tabs glass" id="tabs"></nav>
+    <div class="tools" id="tools"></div>
+  </header>
 
-    <!-- Custom Scripts -->
-    <script src="js/dashboard.js"></script>
+  <main id="main" tabindex="-1"><p class="state" role="status">იტვირთება…</p></main>
+  <footer id="foot"></footer>
+  <div class="tip glass" id="tip" role="status" hidden></div>
+
+  <script type="module" src="js/dashboard.js"></script>
 </body>
 </html>
